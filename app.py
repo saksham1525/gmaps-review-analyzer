@@ -8,12 +8,8 @@ if 'GOOGLE_API_KEY' not in os.environ:
 
 import streamlit as st
 from googlemaps import GoogleMapsScraper, clean_reviews
-from sentiment import SentimentAnalyzer
-from llm import GeminiAnalyzer
+from llm import ReviewAnalyzer
 from visualizations import *
-from embeddings import EmbeddingGenerator
-from vector_store import ReviewVectorStore
-from rag_pipeline import RAGPipeline
 import pandas as pd
 
 st.set_page_config(page_title="Review Analyzer", page_icon="📊", layout="centered")
@@ -113,51 +109,41 @@ if st.button("Analyze", type="primary"):
             df = clean_reviews(df)
             show_metrics(df)
 
-            # Processing sentiment
-            with st.spinner("Processing sentiment..."):
-                analyzer = SentimentAnalyzer()
-                df = analyzer.analyze_reviews(df)
+            # Initialize analyzer (unified LangChain module)
+            analyzer = ReviewAnalyzer()
+
+            # Sentiment analysis via LLM
+            with st.spinner("Analyzing sentiment..."):
+                df = analyzer.analyze_sentiment(df)
 
             sentiment_counts = df[df['has_text']]['sentiment'].value_counts().to_dict()
             show_sentiment(sentiment_counts)
             show_dashboard(df)
             
-            # Build Vector Store for RAG
+            # Build RAG
             st.markdown("---")
             with st.status("Building knowledge base...", expanded=True) as status:
-                st.write("Generating embeddings...")
-                embedder = EmbeddingGenerator()
-                embeddings, text_reviews = embedder.embed_reviews(df)
-                
-                st.write("Storing in vector database...")
-                vector_store = ReviewVectorStore(persist_directory="./chroma_db")
-                vector_store.create_collection("reviews")
-                vector_store.add_reviews(embeddings, text_reviews)
-                
                 st.write("Initializing RAG pipeline...")
-                rag_pipeline = RAGPipeline(vector_store, embedder)
-                
-                stats = vector_store.get_collection_stats()
+                stats = analyzer.build_rag(df)
                 status.update(
                     label=f"Knowledge base ready ({stats['count']} reviews indexed)", 
                     state="complete"
                 )
             
-            # Generate and display insights
+            # Generate insights
             with st.spinner("Generating AI insights..."):
-                llm = GeminiAnalyzer(rag_pipeline=rag_pipeline)
-                insights = llm.generate_insights(df)
+                insights = analyzer.generate_insights(df)
             
             show_insights(insights)
             print("Processing complete!")
             
-            # Store for chat and reruns (clear old analysis, keep new)
+            # Store for chat and reruns
             st.session_state.clear()
             st.session_state['df'] = df
-            st.session_state['llm'] = llm
+            st.session_state['analyzer'] = analyzer
             st.session_state['sentiment_counts'] = sentiment_counts
             st.session_state['insights'] = insights
-            st.session_state['messages'] = []  # Initialize empty chat for new analysis
+            st.session_state['messages'] = []
             
         except Exception as e:
             st.error(f"Error: {e}")
@@ -170,7 +156,7 @@ elif 'df' in st.session_state:
     show_dashboard(st.session_state['df'])
     show_insights(st.session_state['insights'])
 
-# Chat interface (always at end)
+# Chat interface
 if 'df' in st.session_state:
     st.markdown("---")
     st.markdown("### Ask Questions")
@@ -188,9 +174,8 @@ if 'df' in st.session_state:
             st.markdown(prompt)
         
         with st.chat_message("assistant"):
-            llm = st.session_state.get('llm', GeminiAnalyzer())
-            print("Answering question using RAG: All reviews searched" if 'llm' in st.session_state else "Fallback mode")
-            response = llm.ask_question(prompt, st.session_state['df'])
+            analyzer = st.session_state.get('analyzer', ReviewAnalyzer())
+            response = analyzer.ask_question(prompt, st.session_state['df'])
             st.markdown(response)
         
         st.session_state.messages.append({"role": "assistant", "content": response})
